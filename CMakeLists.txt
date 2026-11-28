@@ -1,5 +1,17 @@
 cmake_minimum_required(VERSION 3.16)
-project(repair_suite VERSION 0.1.0 LANGUAGES CXX)
+# The wrappers take their bundle version from PROJECT_VERSION and the plug-in
+# reports src/version.hpp, so read the header here and keep one source of
+# truth.  A hard-coded project version left the AU/VST3 announcing the previous
+# release after a bump, which is also what makes a host keep its cached copy.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/version.hpp" _suite_version_line
+     REGEX "(kVersion[ \t]*=[ \t]*\"|_VERSION[ \t]+\")")
+string(REGEX MATCH "([0-9]+)\\.([0-9]+)\\.([0-9]+)" _suite_version
+       "${_suite_version_line}")
+if(NOT _suite_version)
+  message(FATAL_ERROR "could not read the version from src/version.hpp")
+endif()
+project(repair_suite VERSION ${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3} LANGUAGES CXX)
+
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -173,6 +185,22 @@ if(CODESIGN)
     DEPENDS repair_suite_auv2
     VERBATIM)
   add_dependencies(repair_suite_auv2_sign repair_suite_auv2_plist)
+
+# clap-wrapper embeds the CLAP and reads its metadata in PRE_BUILD steps, and
+# add_dependencies only *orders* the build -- it does not re-link the wrapper
+# when the CLAP changes.  A build that changed only the CLAP therefore kept the
+# previously embedded copy: the .clap was new but the AU/VST3 still loaded the
+# old plug-in (and reported the old version).  Touching a source that both
+# wrappers compile forces a re-link, which re-runs the embed and the metadata
+# helper.  The cost is one small compile and link per build.
+file(WRITE "${CMAKE_BINARY_DIR}/wrapper_stamp.cpp" "// wrapper build stamp\n")
+add_custom_target(repair_suite_wrapper_stamp ALL
+  COMMAND ${CMAKE_COMMAND} -E touch "${CMAKE_BINARY_DIR}/wrapper_stamp.cpp"
+  COMMENT "Stamping the wrapper rebuild")
+foreach(_wrapper repair_suite_vst3 repair_suite_auv2)
+  target_sources(${_wrapper} PRIVATE "${CMAKE_BINARY_DIR}/wrapper_stamp.cpp")
+  add_dependencies(${_wrapper} repair_suite_wrapper_stamp)
+endforeach()
 endif()
 
 install(DIRECTORY "${REPAIR_CLAP_BUNDLE}" DESTINATION "${CLAP_DIR}")
